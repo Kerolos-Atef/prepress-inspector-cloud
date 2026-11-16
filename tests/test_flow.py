@@ -1,11 +1,14 @@
 """End-to-end smoke test:  python tests/test_flow.py   (uses a throw-away data dir)"""
-import io, os, sys, tempfile, zipfile
+import io, os, re, sys, tempfile, zipfile
 os.environ["PPI_DATA_DIR"] = tempfile.mkdtemp(prefix="ppi_test_")
-os.environ["PPI_ADMIN_PASSWORD"] = "BootstrapPass123"
+os.environ["PPI_ADMIN_EMAIL"] = "admin@example.com"
+os.environ["PPI_ADMIN_PASSWORD"] = "BootstrapPass123"   # test-only bootstrap admin
+os.environ["PPI_MAIL_BACKEND"] = "memory"                # e-mails are collected in mailer.outbox
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import cv2, numpy as np
 from fastapi.testclient import TestClient
+from app import mailer
 from app.main import app
 
 H = {"X-Requested-With": "ppi"}
@@ -44,8 +47,11 @@ with TestClient(app) as admin, TestClient(app) as u:
     ok(admin.post("/api/auth/change-password", json={"current": "BootstrapPass123", "new": "NewAdminPass2026"}, headers=H))
     ok(admin.get("/api/admin/stats"))
 
-    # --- registration gives a trial of the Professional plan
-    ok(u.post("/api/auth/register", json={"email": "op@test.io", "name": "Operator", "password": "OperatorPass1"}, headers=H))
+    # --- registration: confirm the e-mailed link (with the password), then a trial of the Professional plan
+    assert ok(u.post("/api/auth/register", json={"email": "op@test.io", "name": "Operator", "password": "OperatorPass1"}, headers=H)).json() == {"status": "verify"}
+    ok(u.get("/api/auth/me"), 401)                                         # not signed in until confirmed
+    token = re.search(r"#/verify/([\w-]+)", mailer.outbox[-1]["text"]).group(1)
+    ok(u.post("/api/auth/verify", json={"token": token, "password": "OperatorPass1"}, headers=H))
     me = ok(u.get("/api/auth/me")).json()
     assert me["entitlements"]["plan"]["code"] == "pro" and me["entitlements"]["subscription"]["is_trial"]
     ok(u.get("/api/admin/users"), 403)                                  # RBAC
