@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import config
-from .db import (AuditLog, AuthSession, Plan, Role, Setting, Subscription,
+from .db import (AuditLog, AuthSession, EmailToken, Plan, Role, Setting, Subscription,
                  UsageEvent, User, get_db, utcnow)
 
 # --------------------------------------------------------------------------
@@ -145,6 +145,51 @@ def revoke_sessions(db: Session, user_id: int, keep_token: str = ""):
     for s in db.scalars(select(AuthSession).where(AuthSession.user_id == user_id)):
         if s.token_hash != keep:
             db.delete(s)
+
+
+# --------------------------------------------------------------------------
+# E-mail links (address confirmation and password reset): single-use, expiring,
+# and stored hashed exactly like sessions
+# --------------------------------------------------------------------------
+def is_admin_email(email: str) -> bool:
+    return bool(config.ADMIN_EMAIL) and (email or "").strip().lower() == config.ADMIN_EMAIL
+
+
+def issue_email_token(db: Session, user: User, kind: str) -> str:
+    """Create a fresh link token; any earlier link of the same kind stops working."""
+    for t in db.scalars(select(EmailToken).where(EmailToken.user_id == user.id, EmailToken.kind == kind)):
+        db.delete(t)
+    life = (timedelta(hours=config.VERIFY_LINK_HOURS) if kind == "verify"
+            else timedelta(minutes=config.RESET_LINK_MINUTES))
+    token = secrets.token_urlsafe(32)
+    db.add(EmailToken(user_id=user.id, kind=kind, token_hash=_hash_token(token),
+                      expires_at=utcnow() + life))
+    return token
+
+
+def recent_email_token(db: Session, user: User, kind: str, seconds: int = 60) -> bool:
+    """True when a link of this kind was issued moments ago (stops e-mail flooding)."""
+    return db.scalar(select(EmailToken).where(
+        EmailToken.user_id == user.id, EmailToken.kind == kind,
+        EmailToken.created_at > utcnow() - timedelta(seconds=seconds))) is not None
+
+
+def find_email_token(db: Session, token: str, kind: str):
+    """Return (token row, user) for a valid link, otherwise raise HTTP 400."""
+    row = db.scalar(select(EmailToken).where(
+        EmailToken.token_hash == _hash_token(token or ""), EmailToken.kind == kind))
+    user = db.get(User, row.user_id) if row else None
+    if not row or not user or row.expires_at < utcnow():
+        if row:
+            db.delete(row)
+            db.commit()
+        raise HTTPException(400, "This link is invalid or has expired. Request a new one.")
+    return row, user
+
+
+def clear_email_tokens(db: Session, user: User):
+    for t in db.scalars(select(EmailToken).where(EmailToken.user_id == user.id)):
+        db.delete(t)
 
 
 def set_cookie(response, token: str):
@@ -329,13 +374,12 @@ def seed(db: Session):
                          "monthly_inspections": -1, "pdf_dpi": 300}),
         ])
     db.flush()
-    if not db.scalar(select(User).where(User.role == "admin")):
-        pw = config.ADMIN_PASSWORD or secrets.token_urlsafe(12) + "7a"
+    # The administrator normally signs up with PPI_ADMIN_EMAIL and confirms it by e-mail
+    # (see routers/auth.py). A password-based bootstrap account is only created when
+    # PPI_ADMIN_PASSWORD is set explicitly (offline installs, automated tests).
+    if config.ADMIN_PASSWORD and not db.scalar(select(User).where(User.role == "admin")) \
+            and not db.scalar(select(User).where(User.email == config.ADMIN_EMAIL)):
         db.add(User(email=config.ADMIN_EMAIL, name="Administrator", role="admin",
-                    password_hash=hash_password(pw), must_change_password=True))
+                    password_hash=hash_password(config.ADMIN_PASSWORD), must_change_password=True))
         audit(db, "system", "admin.bootstrap", config.ADMIN_EMAIL)
-        if not config.ADMIN_PASSWORD:
-            print("\n" + "=" * 64 + f"\n  FIRST-RUN ADMIN ACCOUNT\n  email:    {config.ADMIN_EMAIL}"
-                  f"\n  password: {pw}\n  (shown once - you must change it at first sign-in)\n"
-                  + "=" * 64 + "\n", flush=True)
     db.commit()

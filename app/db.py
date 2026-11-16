@@ -50,7 +50,7 @@ class User(Base):
     company: Mapped[str] = mapped_column(String(160), default="")
     password_hash: Mapped[str] = mapped_column(String(300))
     role: Mapped[str] = mapped_column(ForeignKey("roles.name"), default="user")
-    status: Mapped[str] = mapped_column(String(20), default="active")  # active|pending|suspended
+    status: Mapped[str] = mapped_column(String(20), default="active")  # active|unverified|pending|suspended
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     failed_attempts: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -67,6 +67,18 @@ class AuthSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     ip: Mapped[str] = mapped_column(String(64), default="")
     user_agent: Mapped[str] = mapped_column(String(300), default="")
+
+
+class EmailToken(Base):
+    """Single-use link sent by e-mail: 'verify' (confirm the address) or 'reset' (new password).
+    Like sessions, only the SHA-256 of the token is stored."""
+    __tablename__ = "email_tokens"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
 
 
 class Plan(Base):
