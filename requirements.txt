@@ -1,0 +1,12 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+sqlalchemy>=2.0
+python-multipart>=0.0.9
+opencv-python-headless>=4.8
+numpy
+pillow
+pymupdf
+pyzbar
+reportlab
+psycopg[binary]   # PostgreSQL driver (only used when DATABASE_URL is Postgres)
+# tests: httpx

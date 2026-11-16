@@ -1,0 +1,25 @@
+# Render Blueprint: New > Blueprint > pick this repo. Creates the web service + a persistent disk.
+services:
+  - type: web
+    name: prepress-inspector
+    runtime: docker
+    plan: starter            # persistent disks need a paid instance type
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: ppi-data
+      mountPath: /data
+      sizeGB: 5
+    envVars:
+      - key: PPI_ADMIN_EMAIL
+        sync: false          # Render asks you for it on first deploy
+      - key: PPI_ADMIN_PASSWORD
+        sync: false          # leave blank to get a one-time password in the deploy log
+      - key: PPI_COOKIE_SECURE
+        value: "1"
+      - key: PPI_DATA_DIR
+        value: /data
+      - key: PPI_SESSION_HOURS
+        value: "12"
+      - key: PPI_PDF_MAX_PAGES
+        value: "40"
