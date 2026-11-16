@@ -1,12 +1,12 @@
 """Authentication, profile, plans and self-service billing."""
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import config, engine, security as sec
+from .. import config, engine, mailer, security as sec
 from ..db import Payment, Plan, Project, Role, User, get_db, utcnow
 
 router = APIRouter(prefix="/api")
@@ -21,6 +21,15 @@ class RegisterIn(BaseModel):
 
 class LoginIn(BaseModel):
     email: str
+    password: str
+
+
+class EmailIn(BaseModel):
+    email: str
+
+
+class TokenIn(BaseModel):
+    token: str = Field(min_length=10, max_length=200)
     password: str
 
 
@@ -76,29 +85,117 @@ def public_config(db: Session = Depends(get_db)):
             "trial_days": s["trial_days"]}
 
 
+def _link(request: Request, kind: str, token: str) -> str:
+    """Address e-mailed to the user. The token sits after '#', so it never reaches server logs."""
+    base = config.BASE_URL or str(request.base_url).rstrip("/")
+    return f"{base}/#/{kind}/{token}"
+
+
+def _mark_verified(db: Session, user: User, request: Request):
+    """The user proved they own the address: move the account out of 'unverified'."""
+    if user.status != "unverified":
+        return
+    s = sec.get_settings(db)
+    if sec.is_admin_email(user.email):
+        user.role, user.status = "admin", "active"      # PPI_ADMIN_EMAIL is the administrator
+    else:
+        user.status = "pending" if s["require_approval"] else "active"
+        trial = db.scalar(select(Plan).where(Plan.code == s["trial_plan"], Plan.is_active.is_(True)))
+        if trial and int(s["trial_days"] or 0) > 0:
+            sec.activate_subscription(db, user, trial, is_trial=True, days=int(s["trial_days"]),
+                                      note="Free trial")
+    sec.audit(db, user, "user.verify_email", user.email, f"role={user.role}", sec.client_ip(request))
+
+
+def _sign_in(db: Session, user: User, request: Request, response: Response):
+    user.failed_attempts, user.locked_until, user.last_login_at = 0, None, utcnow()
+    sec.set_cookie(response, sec.create_session(db, user, request))
+
+
 @router.post("/auth/register")
-def register(body: RegisterIn, request: Request, response: Response, db: Session = Depends(get_db)):
+def register(body: RegisterIn, request: Request, background: BackgroundTasks,
+             db: Session = Depends(get_db)):
+    """Create the account as 'unverified' and e-mail a confirmation link. Nobody is signed
+    in until the link is opened and the password entered again (see /auth/verify)."""
     sec.rate_limit(request, "register", limit=8, window=300)
     s = sec.get_settings(db)
-    if not s["allow_registration"]:
-        raise HTTPException(403, "Self-registration is disabled. Ask an administrator for an account.")
     email = sec.clean_email(body.email)
+    if not s["allow_registration"] and not sec.is_admin_email(email):
+        raise HTTPException(403, "Self-registration is disabled. Ask an administrator for an account.")
     sec.check_password_policy(body.password)
     if db.scalar(select(User).where(User.email == email)):
-        raise HTTPException(400, "An account with this email already exists.")
+        raise HTTPException(400, "An account with this email already exists. Sign in, or use "
+                                 "\"Forgot password\" to set a new password.")
     user = User(email=email, name=body.name.strip(), company=body.company.strip(),
-                password_hash=sec.hash_password(body.password), role="user",
-                status="pending" if s["require_approval"] else "active")
+                password_hash=sec.hash_password(body.password), role="user", status="unverified")
     db.add(user)
     db.flush()
-    trial = db.scalar(select(Plan).where(Plan.code == s["trial_plan"], Plan.is_active.is_(True)))
-    if trial and int(s["trial_days"] or 0) > 0:
-        sec.activate_subscription(db, user, trial, is_trial=True, days=int(s["trial_days"]),
-                                  note="Free trial")
+    token = sec.issue_email_token(db, user, "verify")
     sec.audit(db, user, "user.register", email, ip=sec.client_ip(request))
+    db.commit()
+    background.add_task(mailer.send_verification, user.email, user.name, _link(request, "verify", token))
+    return {"status": "verify"}
+
+
+@router.post("/auth/verify")
+def verify_email(body: TokenIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Confirm the e-mail address. The link alone is not enough: the password chosen at
+    sign-up is required too, so an account that someone else registered with your address
+    can never be activated by you clicking the link."""
+    sec.rate_limit(request, "verify", limit=20, window=300)
+    row, user = sec.find_email_token(db, body.token, "verify")
+    if not sec.verify_password(body.password, user.password_hash):
+        raise HTTPException(400, "Incorrect password. Enter the password you chose when you signed up.")
+    db.delete(row)
+    _mark_verified(db, user, request)
     if user.status == "active":
-        user.last_login_at = utcnow()
-        sec.set_cookie(response, sec.create_session(db, user, request))
+        _sign_in(db, user, request, response)
+    db.commit()
+    return {"status": user.status}
+
+
+@router.post("/auth/resend-verification")
+def resend_verification(body: EmailIn, request: Request, background: BackgroundTasks,
+                        db: Session = Depends(get_db)):
+    sec.rate_limit(request, "mail", limit=6, window=300)
+    user = db.scalar(select(User).where(User.email == (body.email or "").strip().lower()))
+    if user and user.status == "unverified" and not sec.recent_email_token(db, user, "verify"):
+        token = sec.issue_email_token(db, user, "verify")
+        db.commit()
+        background.add_task(mailer.send_verification, user.email, user.name, _link(request, "verify", token))
+    return {"ok": True}     # same answer whether or not the address is known
+
+
+@router.post("/auth/forgot-password")
+def forgot_password(body: EmailIn, request: Request, background: BackgroundTasks,
+                    db: Session = Depends(get_db)):
+    sec.rate_limit(request, "mail", limit=6, window=300)
+    user = db.scalar(select(User).where(User.email == (body.email or "").strip().lower()))
+    if user and user.status != "suspended" and not sec.recent_email_token(db, user, "reset"):
+        token = sec.issue_email_token(db, user, "reset")
+        sec.audit(db, user, "auth.reset_request", user.email, ip=sec.client_ip(request))
+        db.commit()
+        background.add_task(mailer.send_reset, user.email, user.name, _link(request, "reset", token))
+    return {"ok": True}     # same answer whether or not the address is known
+
+
+@router.post("/auth/reset-password")
+def reset_password(body: TokenIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    """Set a new password from an e-mailed link. Opening the link proves ownership of the
+    address, so it also confirms an account that was still unverified."""
+    sec.rate_limit(request, "verify", limit=20, window=300)
+    row, user = sec.find_email_token(db, body.token, "reset")
+    if user.status == "suspended":
+        raise HTTPException(403, "This account is suspended. Contact your administrator.")
+    sec.check_password_policy(body.password)
+    user.password_hash = sec.hash_password(body.password)
+    user.must_change_password = False
+    sec.clear_email_tokens(db, user)
+    sec.revoke_sessions(db, user.id)        # sign out everywhere
+    _mark_verified(db, user, request)
+    sec.audit(db, user, "auth.password_reset", user.email, ip=sec.client_ip(request))
+    if user.status == "active":
+        _sign_in(db, user, request, response)
     db.commit()
     return {"status": user.status}
 
@@ -124,6 +221,8 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
         raise bad
     if user.status == "suspended":
         raise HTTPException(403, "This account is suspended. Contact your administrator.")
+    if user.status == "unverified":
+        raise HTTPException(403, "Confirm your email address first: open the link we sent you when you signed up.")
     if user.status == "pending":
         raise HTTPException(403, "This account is awaiting administrator approval.")
     user.failed_attempts, user.locked_until, user.last_login_at = 0, None, utcnow()

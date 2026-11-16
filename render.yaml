@@ -11,10 +11,8 @@ services:
       mountPath: /data
       sizeGB: 5
     envVars:
-      - key: PPI_ADMIN_EMAIL
-        sync: false          # Render asks you for it on first deploy
-      - key: PPI_ADMIN_PASSWORD
-        sync: false          # leave blank to get a one-time password in the deploy log
+      - key: PPI_ADMIN_EMAIL          # sign up with this address to become the administrator
+        value: kerolos_atef@aucegypt.edu
       - key: PPI_COOKIE_SECURE
         value: "1"
       - key: PPI_DATA_DIR
@@ -23,3 +21,6 @@ services:
         value: "12"
       - key: PPI_PDF_MAX_PAGES
         value: "40"
+      # E-mail (sign-up confirmation, password reset): add these in the service's Environment tab,
+      # they are secrets and do not belong in this file - see DEPLOY.md, section "E-mail":
+      #   PPI_MAIL_FROM  plus one of  BREVO_API_KEY | RESEND_API_KEY | PPI_SMTP_HOST/PORT/USER/PASSWORD

@@ -33,12 +33,14 @@ The end-to-end test (`tests/test_flow.py`) still passes after these changes.
 3. **New → Blueprint** → pick the repo. Render reads `render.yaml` and sets up:
    - a Docker web service on the **Starter** instance (a persistent disk needs a paid instance)
    - a 5 GB disk at `/data` for the SQLite database and uploaded files
-4. When it asks for env values:
-   - `PPI_ADMIN_EMAIL`: your admin email
-   - `PPI_ADMIN_PASSWORD`: **leave blank**
+4. Render asks for nothing: the admin address (`PPI_ADMIN_EMAIL`) is already in `render.yaml`.
+   Once the service exists, open its **Environment** tab and add the mail settings
+   (`PPI_MAIL_FROM` and one mail service key - see "E-mail" below).
 5. **Deploy.** The first build takes about 5 to 8 minutes (OpenCV and system libraries).
-6. **Get the admin password:** open the service → **Logs**, find the `FIRST-RUN ADMIN ACCOUNT`
-   block and copy the password. It's shown only once. You'll have to change it at first sign-in.
+6. **Create the admin account:** open the site, choose **Create account** and sign up with the
+   `PPI_ADMIN_EMAIL` address. Open the confirmation link that is e-mailed to you and enter your
+   password: that account is now the administrator. (No mail service yet? The link is in the
+   service **Logs**, inside the `E-MAIL NOT SENT` block.)
 7. Open `https://prepress-inspector.onrender.com` (Render shows the exact URL) and sign in.
 8. *(Optional)* **Custom domain:** Settings → Custom Domains → add `inspector.yourcompany.com`,
    then create the CNAME record Render shows you. HTTPS is issued automatically.
@@ -59,7 +61,7 @@ DNS **A record** points at the server.
 # 1. Copy the folder to the server, then:
 cd prepress-inspector-cloud
 cp .env.example .env
-nano .env                       # set PPI_ADMIN_EMAIL; keep PPI_COOKIE_SECURE=1
+nano .env                       # set PPI_ADMIN_EMAIL, PPI_BASE_URL and the mail settings; keep PPI_COOKIE_SECURE=1
 
 # 2. Set your domain
 nano deploy/Caddyfile           # replace inspector.yourcompany.com
@@ -67,8 +69,9 @@ nano deploy/Caddyfile           # replace inspector.yourcompany.com
 # 3. Start the app + HTTPS proxy
 docker compose -f deploy/docker-compose.vps.yml up -d --build
 
-# 4. Get the one-time admin password
-docker compose -f deploy/docker-compose.vps.yml logs app | grep -A3 "FIRST-RUN"
+# 4. Open the site, choose "Create account" and sign up with PPI_ADMIN_EMAIL.
+#    Without a mail service, the confirmation link is printed in the log:
+docker compose -f deploy/docker-compose.vps.yml logs app | grep -A12 "E-MAIL NOT SENT"
 ```
 
 Caddy gets and renews the Let's Encrypt certificate automatically. Ports 80 and 443 must be open.
@@ -77,16 +80,40 @@ Caddy gets and renews the Let's Encrypt certificate automatically. Ports 80 and 
 
 ---
 
+## E-mail (sign-up confirmation and password reset)
+
+New accounts confirm their address through an e-mailed link, and **Forgot password** sends a
+reset link. Pick one mail service and set its variables (Render: **Environment** tab, VPS: `.env`):
+
+| Service | Variables |
+|---|---|
+| Brevo | `BREVO_API_KEY`, `PPI_MAIL_FROM` |
+| Resend (needs a verified domain to send to other people) | `RESEND_API_KEY`, `PPI_MAIL_FROM` |
+| Any SMTP server | `PPI_SMTP_HOST`, `PPI_SMTP_PORT` (587 or 465), `PPI_SMTP_USER`, `PPI_SMTP_PASSWORD`, `PPI_MAIL_FROM` |
+
+- `PPI_MAIL_FROM` looks like `Prepress Inspector <no-reply@yourcompany.com>` and must be an
+  address the mail service lets you send from.
+- `PPI_BASE_URL` is the public address used inside the links, for example
+  `https://inspector.yourcompany.com`. On Render it is detected automatically; set it yourself
+  on a VPS or after adding a custom domain.
+- With no mail service set, nothing is sent: each message (with its link) is written to the
+  server log instead. Fine for a first test, not for real users.
+- The administrator is whoever confirms the `PPI_ADMIN_EMAIL` address. An administrator account
+  that already exists keeps working; if it uses the same address, **Forgot password** sets a
+  new password for it.
+
+---
+
 ## Before you invite real users
 
-- [ ] Changed the admin password at first sign-in
+- [ ] Signed up with the admin address and confirmed it by e-mail
 - [ ] Check `https://<your-url>/api/health` returns `{"ok":true}`
 - [ ] Upload a test PDF and run one full inspection (this confirms Ghostscript, zbar and ffmpeg work in the image)
 - [ ] **Licences:** PyMuPDF and Ghostscript are AGPL / commercial. Running the app internally is
       usually fine. **Selling subscriptions to outside customers** likely needs a commercial
       licence, so confirm with whoever handles licensing first
 - [ ] Payments are manual: an admin confirms each payment request. No card gateway is connected
-- [ ] No email: password resets are temporary passwords issued by an admin
+- [ ] E-mail works: sign up with a second address and check that the confirmation message arrives
 
 ## Scaling later
 

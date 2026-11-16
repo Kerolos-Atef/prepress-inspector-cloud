@@ -19,34 +19,7 @@ window.boot = boot;
 window.addEventListener('hashchange', route);
 
 /* ----------------------------------------------------------------------- auth */
-function renderAuth(mode = 'login') {
-  ACT = { authmode: el => renderAuth(el.dataset.m), theme: toggleTheme }; CHG = {};
-  const reg = mode === 'register' && S.cfg.allow_registration;
-  $('#app').innerHTML = `<div class="auth"><div class="hero"><div class="brand" style="padding:0">${LOGO}<div>${esc(S.cfg.app_name)}<small>Artwork QA</small></div></div>
-    <h1>Catch every artwork change before it reaches the press.</h1>
-    <ul><li>Grade 1D / 2D barcodes for contrast, quiet zone and sharpness</li><li>Register revisions to a reference and blink-compare them</li>
-    <li>Changed regions are located and ranked for you automatically</li><li>Share a verdict report as HTML or PDF</li></ul></div>
-    <div class="panel"><form id="authform" novalidate>
-      <div class="tabs"><button type="button" class="${reg ? '' : 'active'}" data-act="authmode" data-m="login">Sign in</button>
-      ${S.cfg.allow_registration ? `<button type="button" class="${reg ? 'active' : ''}" data-act="authmode" data-m="register">Create account</button>` : ''}</div>
-      ${reg ? `<label class="f"><span>Full name</span><input name="name" required autocomplete="name"></label><label class="f"><span>Company (optional)</span><input name="company" autocomplete="organization"></label>` : ''}
-      <label class="f"><span>Email</span><input name="email" type="email" required autocomplete="username"></label>
-      <label class="f"><span>Password</span><input name="password" type="password" required autocomplete="${reg ? 'new-password' : 'current-password'}">${reg ? '<span class="small" style="margin-top:4px">At least 10 characters, with letters and digits.</span>' : ''}</label>
-      <div class="err"></div>
-      <button class="primary" style="width:100%;justify-content:center" type="submit">${reg ? (S.cfg.trial_days > 0 ? `Start ${S.cfg.trial_days}-day free trial` : 'Create account') : 'Sign in'}</button>
-      <p class="small muted" style="text-align:center;margin-top:16px"><button type="button" class="ghost sm" data-act="theme">Toggle light / dark</button></p></form></div></div>`;
-  $('#authform').addEventListener('submit', async e => {
-    e.preventDefault();
-    const f = e.target, err = $('.err', f), btn = $('button[type=submit]', f);
-    const body = Object.fromEntries(new FormData(f));
-    btn.disabled = true; err.textContent = '';
-    try {
-      const r = await api(reg ? '/auth/register' : '/auth/login', { body, quiet: true });
-      if (reg && r.status === 'pending') { err.style.color = 'var(--ok)'; err.textContent = 'Account created. An administrator must approve it before you can sign in.'; return; }
-      await refreshMe(); location.hash = '#/dashboard'; route();
-    } catch (ex) { err.textContent = ex.message; } finally { btn.disabled = false; }
-  });
-}
+/* renderAuth() - sign in, create account, confirm e-mail, forgot / reset password - lives in auth.js */
 
 function renderForcePassword() {
   ACT = { logout }; CHG = {};
@@ -83,7 +56,7 @@ const VIEWS = {};
 async function route() {
   stopPlay(); W?.viewer?.destroy(); if (W) W.viewer = null;
   $('#modal-root').innerHTML = '';
-  if (!S.me) return renderAuth();
+  if (!S.me || authLink()) return renderAuth();   // e-mailed links always open the sign-in screens
   if (S.me.user.must_change_password) return renderForcePassword();
   const parts = (location.hash.replace(/^#\/?/, '') || 'dashboard').split('/');
   let key = parts[0];
@@ -224,7 +197,7 @@ A.users = async () => {
   const roleOpts = roles.map(r => ({ value: r.name, label: r.label }));
   $('#main').innerHTML = head('Users', 'Create accounts, assign roles, activate or suspend access.', '<button class="primary" data-act="adduser">＋ Add user</button>') + `
     <div class="toolbar"><input class="inline" style="width:260px" placeholder="Search name, email, company" value="${esc(f.q)}" data-chg="uq">
-      <select class="inline" data-chg="ustatus">${['', 'active', 'pending', 'suspended'].map(s => `<option value="${s}" ${f.status === s ? 'selected' : ''}>${s ? s[0].toUpperCase() + s.slice(1) : 'All statuses'}</option>`).join('')}</select><span class="small muted">${users.length} user${users.length === 1 ? '' : 's'}</span></div>
+      <select class="inline" data-chg="ustatus">${['', 'active', 'unverified', 'pending', 'suspended'].map(s => `<option value="${s}" ${f.status === s ? 'selected' : ''}>${s ? s[0].toUpperCase() + s.slice(1) : 'All statuses'}</option>`).join('')}</select><span class="small muted">${users.length} user${users.length === 1 ? '' : 's'}</span></div>
     <div class="tablewrap">${users.length ? `<table><tr><th>User</th><th>Role</th><th>Status</th><th>Plan</th><th>Last sign-in</th><th></th></tr>${users.map(u => `<tr>
       <td><b>${esc(u.name)}</b><div class="small muted">${esc(u.email)}${u.company ? ' · ' + esc(u.company) : ''}</div></td><td>${esc(roles.find(r => r.name === u.role)?.label || u.role)}</td><td>${chip(u.status)}</td>
       <td>${u.subscription ? `${esc(u.subscription.plan)} ${u.subscription.is_trial ? chip('trial', 'Trial') : ''}<div class="small muted">${u.subscription.expires_at ? 'until ' + fmtDate(u.subscription.expires_at) : 'no expiry'}</div>` : '<span class="muted">Free tier</span>'}</td>
